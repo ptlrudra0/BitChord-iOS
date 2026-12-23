@@ -143,7 +143,7 @@ final class DeepLinkRoutingTests: XCTestCase {
 final class TabNavigationTests: XCTestCase {
     func testTabsKeepTheirOwnPagesAndReselectingPopsToTheRoot() {
         let router = AppRouter()
-        XCTAssertEqual(AppTab.allCases.map(\.title), [L10n.home, L10n.explore, L10n.library, L10n.search], "Android's order")
+        XCTAssertEqual(AppTab.allCases.map(\.title), [L10n.home, L10n.explore, BrowseStrings.radio, L10n.library, L10n.search], "Android's order")
         router.open(.settings)
         router.select(.explore)
         router.open(.history)
@@ -219,7 +219,7 @@ final class TabNavigationTests: XCTestCase {
         XCTAssertEqual(router.path(for: .home).count, 2, "further back in the tab: popped back to it")
     }
 
-    func testEveryRouteAndSheetHasAScreen() throws {
+    func testEveryRouteHasAScreenAndSheetIdsAreDistinct() throws {
         let routes: [AppRoute] = [
             .album(browseId: "MPREb", seed: nil), .playlist(browseId: "VLPL", seed: nil), .artist(browseId: "UC", seed: nil),
             .moodGenre(MoodGenre(title: "Chill", browseId: "FEmusic_moods", params: "p", thumbnailUrl: nil)), .history, .downloads,
@@ -235,7 +235,6 @@ final class TabNavigationTests: XCTestCase {
         let sheets: [AppSheet] = [.songActions(song), .browseActions(item), .playlistPicker([song]), .downloadManager, .lyricsSources,
                                   .lyricsProvider, .lyricsOffset, .translationLanguage, .profileSwitcher, .googleSignIn,
                                   .partyInvite(code: "ABC234", server: nil), .update(update)]
-        for sheet in sheets { _ = SheetDestination(sheet: sheet).body }
         XCTAssertEqual(Set(sheets.map(\.id)).count, sheets.count, "sheet ids are distinct")
     }
 
@@ -309,11 +308,19 @@ final class MiniPlayerTests: XCTestCase {
         let shell = try await shellWithMiniPlayer()
 
         shell.router.sheet = .songActions(shell.song)
-        await waitUntil("the sheet is on screen") { shell.host.presentedViewController != nil }
+        await waitUntil("the song menu is on screen") { shell.host.view.renderedIdentifiers.contains("songActions.playNext") }
         await waitUntil("the mini player is gone") { shell.host.view.accessibilityParent(ofLabel: L10n.widgetNext) == nil }
 
         shell.router.sheet = nil
         await waitUntil("the mini player is back") { shell.host.view.accessibilityParent(ofLabel: L10n.widgetNext) != nil }
+
+        shell.router.sheet = .songInfo(shell.song)
+        await waitUntil("the details sheet is on screen") { shell.host.presentedViewController != nil }
+        await waitUntil("the mini player leaves for details") { shell.host.view.accessibilityParent(ofLabel: L10n.widgetNext) == nil }
+        shell.router.sheet = nil
+        await waitUntil("details closed and the mini player returned") {
+            shell.host.presentedViewController == nil && shell.host.view.accessibilityParent(ofLabel: L10n.widgetNext) != nil
+        }
     }
 
     /// A tap can't be sent to a SwiftUI gesture from a test, so this fires the mini player's

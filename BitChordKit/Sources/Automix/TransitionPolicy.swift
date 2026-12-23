@@ -375,10 +375,11 @@ public enum TransitionPolicy {
         }
 
         let stretchRatio = outgoingBPM / alignTempoOctave(outgoingBPM: outgoingBPM, incomingBPM: incomingBPM)
-        if abs(stretchRatio - 1) > maxStretchDeviation { reasons.append("tempo-distance") }
+        // Documented most-disqualifying first, which callers surface as `reasons.first`.
         if outgoingConfidence < minBeatmatchConfidence || incomingConfidence < minBeatmatchConfidence {
             reasons.append("beat-confidence")
         }
+        if abs(stretchRatio - 1) > maxStretchDeviation { reasons.append("tempo-distance") }
 
         return TransitionPolicyVerdict(
             tier: reasons.isEmpty ? .beatmatched : .djAssisted,

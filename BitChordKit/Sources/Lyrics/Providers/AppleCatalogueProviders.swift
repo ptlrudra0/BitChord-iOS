@@ -176,6 +176,12 @@ public struct LrcRedProvider: LyricsProvider {
         guard let hit = await search(request),
               let found = hit.isrc.flatMap(Self.documentURL), found != known
         else { return nil }
+        // A sibling release can supply the words, but mustn't replace a known recording.
+        if known == nil {
+            var answer = await document(found)
+            answer?.isrc = hit.isrc?.kTrimmed.uppercased().replacingOccurrences(of: "-", with: "")
+            return answer
+        }
         return await document(found)
     }
 
@@ -191,6 +197,7 @@ public struct LrcRedProvider: LyricsProvider {
 
     private func search(_ request: LyricsProviderRequest) async -> Hit? {
         let query = (request.title + " " + request.artist).kTrimmed
+        guard !query.isEmpty else { return nil }
         guard let body = await http.get(LyricsURL.make(Self.base + "search.json", [("q", query)])) else { return nil }
         let hits = Self.hits(body).filter { $0.isrc.flatMap(Self.documentURL) != nil }
         return HitName.best(hits, title: request.title, artist: request.artist, durationMs: request.durationMs,
@@ -612,9 +619,13 @@ public final class LyricsPlusProvider: LyricsProvider, Sendable {
     /// are one word. Splitting on the syllable instead would render "e nough". The API
     /// writes every space it means, so a Latin line with none in it is one split word.
     private static func mergeSyllables(_ syllables: [Syllable]) -> [LyricWord] {
-        gluedWords(syllables.compactMap { syllable -> TimedRun? in
-            guard let text = syllable.text, let time = syllable.time else { return nil }
-            return TimedRun(startMs: time, endMs: time + (syllable.duration ?? 0), raw: text)
-        }, spacingIsExplicit: true)
+        var builder = LyricWord.Builder()
+        for syllable in syllables {
+            guard let text = syllable.text, let time = syllable.time else { continue }
+            let (end, overflow) = time.addingReportingOverflow(syllable.duration ?? 0)
+            builder.append(text, start: time, end: overflow ? time : end)
+        }
+        builder.flush()
+        return builder.words
     }
 }

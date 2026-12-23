@@ -69,6 +69,9 @@ struct SongMenuInput: Equatable {
     var onEditablePlaylistPage: Bool
     var albumId: String?
     var artistId: String?
+    /// The row names no album or artist but the repository can find them (`trackLinks`), as
+    /// Android's menu asks on open. A system menu cannot redraw, so the rows show and the tap looks up.
+    var canLookUpLinks = false
     /// The track has a YouTube id to build a share link from.
     var hasShareLink: Bool
     var download: SongMenuDownloadInput
@@ -97,10 +100,10 @@ enum SongMenuModel {
             rows.append(.download(download))
         }
         rows += [.startRadio, .playNext, .addToQueue]
-        if input.albumId != nil {
+        if input.albumId != nil || input.canLookUpLinks {
             rows.append(.openAlbum)
         }
-        if input.artistId != nil {
+        if input.artistId != nil || input.canLookUpLinks {
             rows.append(.openArtist)
         }
         if input.hasShareLink && !input.isOffline {
@@ -146,6 +149,7 @@ enum SongMenuModel {
             onEditablePlaylistPage: onEditablePlaylistPage,
             albumId: nonEmpty(song.albumId),
             artistId: nonEmpty(song.artistId),
+            canLookUpLinks: needsLinkLookup(song),
             hasShareLink: !song.videoId.isEmpty && DetailText.shareURL(videoId: song.videoId) != nil,
             download: SongMenuDownloadInput(
                 inFlight: service.downloadState(song.videoId),
@@ -153,6 +157,11 @@ enum SongMenuModel {
                 waitingForWiFi: service.isWaitingForWiFi
             )
         )
+    }
+
+    /// Android's `needsLinks`: an online track missing its album or artist id.
+    static func needsLinkLookup(_ song: Song) -> Bool {
+        song.localUri == nil && !song.videoId.isEmpty && (nonEmpty(song.albumId) == nil || nonEmpty(song.artistId) == nil)
     }
 
     static func nonEmpty(_ value: String?) -> String? {
@@ -168,9 +177,14 @@ enum SongMenuModel {
 enum BrowseMenuRow: Hashable {
     case play
     case shuffle
+    case addToPlaylist
     case playNext
     case addToQueue
     case downloadAll(downloading: Bool)
+    /// Keeping the playlist downloaded as it changes.
+    case autoSync(on: Bool)
+    case reorder
+    case editDetails
     case open(label: String)
     case share
     /// Pinning a playlist to the top of this device's Library. Pinned, it says Unpin.
@@ -185,9 +199,13 @@ enum BrowseMenuRow: Hashable {
         switch self {
         case .play: return L10n.play
         case .shuffle: return L10n.shuffle
+        case .addToPlaylist: return L10n.addToPlaylist
         case .playNext: return L10n.playNext
         case .addToQueue: return L10n.addToQueue
         case .downloadAll: return L10n.downloadAll
+        case .autoSync: return L10n.autoSyncPlaylist
+        case .reorder: return L10n.reorderSongs
+        case .editDetails: return L10n.tr("edit_playlist")
         case .open(let label): return label
         case .share: return L10n.share
         case .pin(let pinned): return pinned ? L10n.unpin : L10n.pin
@@ -217,15 +235,27 @@ struct BrowseMenuInput: Equatable {
     var isDownloading: Bool
     var title: String
     var openLabel: String
+    /// Signed in, so a release's songs can go into the account's playlists.
+    var canAddToPlaylist = false
+    /// Whether the playlist is kept downloaded as it changes; nil for what can't be.
+    var autoSynced: Bool?
+    var canReorder = false
+    /// The account's own playlist, with its name, description and privacy open to change.
+    var canEditDetails = false
 }
 
 /// A held album or playlist's rows as data, so a test can read what a system menu draws.
 enum BrowseMenuModel {
     static func rows(_ input: BrowseMenuInput) -> [BrowseMenuRow] {
-        var rows: [BrowseMenuRow] = [.play, .shuffle, .playNext, .addToQueue]
+        var rows: [BrowseMenuRow] = [.play, .shuffle]
+        if input.canAddToPlaylist { rows.append(.addToPlaylist) }
+        rows += [.playNext, .addToQueue]
         if input.remote || input.onDevice {
             rows.append(.downloadAll(downloading: input.isDownloading))
         }
+        if let on = input.autoSynced { rows.append(.autoSync(on: on)) }
+        if input.canReorder { rows.append(.reorder) }
+        if input.canEditDetails { rows.append(.editDetails) }
         rows.append(.open(label: input.openLabel))
         if input.remote && input.isRelease {
             rows.append(.share)
@@ -247,9 +277,12 @@ enum BrowseMenuModel {
     static func input(of item: BrowseItem, model: AppModel) -> BrowseMenuInput {
         let store = CollectionsStore.shared(for: model)
         let service = store.service
+        let settings = model.settings
+        let online = !LocalBrowseID.isLocal(item.browseId) && !SpotifyPage.isPage(item.browseId)
+        let isRelease = item.type == .album || item.type == .playlist
         return BrowseMenuInput(
             remote: !LocalBrowseID.isLocal(item.browseId),
-            isRelease: item.type == .album || item.type == .playlist,
+            isRelease: isRelease,
             isPlaylist: item.type == .playlist,
             isPinned: model.settings.pinnedPlaylists.contains(item.browseId),
             ownedByAccount: service.isSignedIn && store.editablePlaylist(item.browseId) != nil,
@@ -257,7 +290,12 @@ enum BrowseMenuModel {
             isDownloadedWhole: service.downloadRecordId(for: item.browseId) != nil,
             isDownloading: service.releaseIsDownloading(item.browseId),
             title: item.title,
-            openLabel: DetailText.openLabel(of: item.type)
+            openLabel: DetailText.openLabel(of: item.type),
+            canAddToPlaylist: online && isRelease && service.isSignedIn,
+            autoSynced: online && item.type == .playlist ? settings.autoSyncPlaylists && settings.isPlaylistSynced(item.browseId) : nil,
+            canReorder: store.isPlaylistReorderable(item.browseId),
+            canEditDetails: service.isSignedIn && service.listenerKey != nil && service.playlistEditor != nil
+                && store.editablePlaylist(item.browseId) != nil
         )
     }
 }
@@ -311,8 +349,31 @@ private struct SongContextMenuModifier: ViewModifier {
 
     @Environment(AppModel.self) private var model
     @Environment(PlayerController.self) private var player
+    @State private var blockedQueueSong: Song?
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
+
+    private var activeQualityCeiling: AudioQuality {
+        model.network.status.isMetered == true ? player.settings.audioQualityCellular : player.settings.audioQualityWifi
+    }
+
+    /// The ceiling that refused the row's tap refuses the queue commands too, with the same alert.
+    private func queueUnlessAddonBlocked(_ queue: () -> Void) {
+        if AddonSongQuality.isBlocked(song, registry: model.sourceRegistry, ceiling: activeQualityCeiling) {
+            blockedQueueSong = song
+        } else {
+            queue()
+        }
+    }
+
+    /// The song's own id, else the one `trackLinks` finds (the lookup the sheet runs on open). A failed
+    /// lookup opens nothing: the system menu cannot drop the row the way Android's sheet does.
+    private func resolvedId(_ id: KeyPath<Song, String?>) async -> String? {
+        if let own = SongMenuModel.nonEmpty(song[keyPath: id]) { return own }
+        guard SongMenuModel.needsLinkLookup(song),
+              let links = try? await model.repository.trackLinks(videoId: song.videoId) else { return nil }
+        return SongMenuModel.nonEmpty(links[keyPath: id])
+    }
 
     func body(content: Content) -> some View {
         content
@@ -325,6 +386,19 @@ private struct SongContextMenuModifier: ViewModifier {
                 // opened: the sheet refreshes the rating as it opens, and so does the menu.
                 HeldItemCard(HeldItemCardContent(song: song))
                     .task { await refreshRating() }
+            }
+            .alert(
+                L10n.addonBlockedTitle,
+                isPresented: Binding(
+                    get: { blockedQueueSong != nil },
+                    set: { if !$0 { blockedQueueSong = nil } }
+                ),
+                presenting: blockedQueueSong
+            ) { _ in
+                Button(L10n.gotIt, role: .cancel) { blockedQueueSong = nil }
+            } message: { song in
+                Text(AddonSongQuality.blockedMessage(song, registry: model.sourceRegistry, ceiling: activeQualityCeiling,
+                                                     metered: model.network.status.isMetered == true))
             }
     }
 
@@ -373,29 +447,31 @@ private struct SongContextMenuModifier: ViewModifier {
                 }
             }
         case .startRadio:
-            Button { Task { await player.startRadio(from: song) } } label: { Label(row.label, systemImage: AppSymbol.radio) }
+            Button { queueUnlessAddonBlocked { Task { await player.startRadio(from: song) } } } label: { Label(row.label, systemImage: AppSymbol.radio) }
         case .playNext:
-            Button { _ = player.playNext([song]) } label: { Label(row.label, systemImage: AppSymbol.playNext) }
+            Button { queueUnlessAddonBlocked { _ = player.playNext([song]) } } label: { Label(row.label, systemImage: AppSymbol.playNext) }
         case .addToQueue:
-            Button { _ = player.addToQueue([song]) } label: { Label(row.label, systemImage: AppSymbol.addToQueue) }
+            Button { queueUnlessAddonBlocked { _ = player.addToQueue([song]) } } label: { Label(row.label, systemImage: AppSymbol.addToQueue) }
         case .openAlbum:
-            if let albumId = SongMenuModel.nonEmpty(song.albumId) {
-                Button {
+            Button {
+                Task {
+                    guard let albumId = await resolvedId(\.albumId) else { return }
                     // The track's cover stands in for the album's until the page loads its own.
                     model.router.open(.album(browseId: albumId, seed: BrowseItem(
                         browseId: albumId, title: song.albumName ?? song.title, subtitle: song.artist,
                         thumbnailUrl: song.thumbnailUrl, type: .album)))
-                } label: { Label(row.label, systemImage: AppSymbol.album) }
-            }
+                }
+            } label: { Label(row.label, systemImage: AppSymbol.album) }
         case .openArtist:
-            if let artistId = SongMenuModel.nonEmpty(song.artistId) {
-                Button {
+            Button {
+                Task {
+                    guard let artistId = await resolvedId(\.artistId) else { return }
                     // Never the track's cover for an artist: that page loads its own picture.
                     model.router.open(.artist(browseId: artistId, seed: BrowseItem(
                         browseId: artistId, title: song.artist, subtitle: L10n.artist,
                         thumbnailUrl: nil, type: .artist)))
-                } label: { Label(row.label, systemImage: "person") }
-            }
+                }
+            } label: { Label(row.label, systemImage: "person") }
         case .songInfo:
             Button { model.router.present(.songInfo(song)) } label: { Label(row.label, systemImage: "info.circle") }
         case .share:
@@ -464,6 +540,28 @@ private struct BrowseContextMenuModifier: ViewModifier {
             Button { act { player.play($0, startAt: 0, source: source) } } label: { Label(row.label, systemImage: AppSymbol.play) }
         case .shuffle:
             Button { act { player.shufflePlay($0, source: source) } } label: { Label(row.label, systemImage: AppSymbol.shuffle) }
+        case .addToPlaylist:
+            Button {
+                act { tracks in
+                    guard !tracks.isEmpty else { return }
+                    model.router.present(.playlistPicker(tracks))
+                }
+            } label: { Label(row.label, systemImage: AppSymbol.playlistAdd) }
+        case .autoSync(let on):
+            Button {
+                Haptics.shared.play(on ? .toggleOff : .toggleOn)
+                if !on { model.settings.autoSyncPlaylists = true }
+                model.settings.setPlaylistSynced(item.browseId, synced: !on)
+            } label: { Label(row.label, systemImage: on ? "checkmark" : "arrow.triangle.2.circlepath") }
+        case .reorder:
+            Button { model.router.startPlaylistReorder(item) } label: {
+                Label(row.label, systemImage: "arrow.up.and.down.text.horizontal")
+            }
+        case .editDetails:
+            Button {
+                guard let playlist = store.editablePlaylist(item.browseId), let listener = store.service.listenerKey else { return }
+                model.router.present(.editPlaylist(playlist, listener: listener))
+            } label: { Label(row.label, systemImage: "pencil") }
         case .playNext:
             Button { act { player.playNext($0) } } label: { Label(row.label, systemImage: AppSymbol.playNext) }
         case .addToQueue:

@@ -125,10 +125,25 @@ extension PlaybackQualityBadge {
         case .highQuality, .dataSaver, .mediumQuality: return nil
         }
     }
+
+    var isUpgrading: Bool {
+        if case .upgrading = self { return true }
+        return false
+    }
+
+    /// Only confirmed lossless and spatial formats get space beside the artist.
+    var miniPlayerLabel: String? {
+        switch self {
+        case .hiResLossless: return DownloadedQualityTier.hiResLossless.shortLabel
+        case .lossless, .dolbyAtmos: return playerLabel
+        case .upgrading, .highQuality, .mediumQuality, .dataSaver: return nil
+        }
+    }
 }
 
 // MARK: - Output names
 
+@MainActor
 enum PlayerOutputLabel {
     /// What to call an output on screen. Devices that carry their own name keep it; the built-in
     /// speaker and wired headphones get a label from here ("Kushagra's Phone", "This iPad",
@@ -253,13 +268,13 @@ enum PlayerPipelineWording {
     /// equalizer is set to reaches it.
     @MainActor
     static func dspSettings(_ settings: AppSettings, signalPath: PlaybackSignalPath?) -> AudioPipeline.DSPSettings {
-        let tapped = signalPath.map { $0 == .processed } ?? true
+        let tapped = !settings.pureAudio && (signalPath.map { $0 == .processed } ?? true)
         return AudioPipeline.DSPSettings(
             equalizerEnabled: settings.equalizerEnabled && tapped,
             equalizerDescription: settings.equalizerEnabled ? L10n.equalizer : nil,
             spatialAudio: settings.spatialAudio && tapped,
-            loudnessNormalization: settings.loudnessNormalization && tapped,
-            playbackSpeed: settings.playbackSpeed,
+            loudnessNormalization: settings.effectiveLoudnessNormalization && tapped,
+            playbackSpeed: settings.effectivePlaybackSpeed,
             tapped: tapped
         )
     }

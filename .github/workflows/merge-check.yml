@@ -1,0 +1,46 @@
+# Throwaway: compile check of a large merge. Not for merging.
+name: Merge compile check
+on:
+  push:
+    branches: ["ci/**"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .spm
+          key: spm-${{ runner.os }}-${{ hashFiles('BitChordKit/Package.resolved', 'BitChord.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: spm-${{ runner.os }}-
+      - name: Build
+        run: |
+          set +e
+          xcodebuild build-for-testing -workspace BitChord.xcworkspace -scheme BitChord \
+            -skipPackagePluginValidation -skipMacroValidation COMPILER_INDEX_STORE_ENABLE=NO \
+            -IDEBuildingContinueBuildingAfterErrors=YES \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath .derived-ci \
+            -clonedSourcePackagesDirPath .spm ARCHS=arm64 ONLY_ACTIVE_ARCH=NO > build.log 2>&1
+          RC=$?
+          echo "=== ERRORS"
+          grep -E '(error|fatal error):' build.log | sed "s|$PWD/||g" | sort -u | head -400
+          echo "=== END"
+          tail -25 build.log
+          exit $RC
+      - name: Keep the built app
+        run: ditto -c -k --keepParent .derived-ci/Build/Products/*-iphonesimulator/BitChord.app "$RUNNER_TEMP/BitChord.app.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: ${{ runner.temp }}/BitChord.app.zip
+          retention-days: 3

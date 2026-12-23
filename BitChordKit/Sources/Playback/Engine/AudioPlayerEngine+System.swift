@@ -1,9 +1,19 @@
 import AVFoundation
 import BitChordCore
+import Foundation
 import MediaPlayer
 
 extension AudioPlayerEngine {
     // MARK: - Now Playing
+
+    #if os(iOS)
+    /// Reuse the queue's existing cover download for the next Lock Screen update.
+    public func warmLockScreenPortrait(for song: Song, coverData: Data) {
+        guard #available(iOS 26.0, *), nowPlaying != nil,
+              let url = song.artworkURL(at: ArtworkSize.lockScreen) else { return }
+        artwork.warmPortrait(url: url, data: coverData, style: portraitStyle)
+    }
+    #endif
 
     /// Publishes the current item, position and rate to the lock screen. Called on every change
     /// that the system can't extrapolate (item, play/pause, seek, rate) and every sample interval.
@@ -15,9 +25,15 @@ extension AudioPlayerEngine {
             publisher.publishPlaybackState(isPlaying: false, hasItem: false)
             return
         }
-        artwork.load(item.artworkURL) { [weak self] _ in self?.publishNowPlaying() }
+        artwork.load(item.artworkURL,
+                     preferredURL: portraitStyle == .disabled ? nil : item.song?.artworkURL(at: ArtworkSize.player)) { [weak self] _ in
+            self?.publishNowPlaying()
+        }
         let art = artwork.loadedURL == item.artworkURL ? artwork.artwork : nil
-        let info = NowPlayingInfoBuilder.info(.init(
+        // Wait for the still preview to settle before publishing a Canvas under its stable ID.
+        let clips = (art != nil || item.artworkURL == nil || artwork.failedURL == item.artworkURL)
+            ? storedAnimatedArtworks.filter { $0.itemID == nil || $0.itemID == item.id } : []
+        var info = NowPlayingInfoBuilder.info(.init(
             item: item,
             position: position,
             duration: duration,
@@ -25,15 +41,16 @@ extension AudioPlayerEngine {
             rate: rate,
             subtitleOverride: nowPlayingSubtitle,
             artwork: art,
-            // The system re-reads the preview only behind a changed artworkID, and the id
-            // already counted the cover it was resolved with — so the first offer to the system
-            // must not go out while the still cover is still loading: that would lock a nil
-            // preview behind an id that never changes. The load's own re-publish below lands it
-            // the moment the still is there. A track with no cover, or whose cover failed to load,
-            // has no still left to wait for.
-            animatedArtworks: (art != nil || item.artworkURL == nil || artwork.failedURL == item.artworkURL)
-                ? storedAnimatedArtworks.filter { $0.itemID == nil || $0.itemID == item.id } : []
+            animatedArtworks: clips
         ))
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            let needsPortrait = art != nil && !clips.contains { NowPlayingInfoBuilder.clipShape(of: $0.pixels) != nil }
+            if let portrait = artwork.portrait(style: needsPortrait ? portraitStyle : .disabled) {
+                info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = portrait
+            }
+        }
+        #endif
         publisher.publish(info)
         publisher.publishPlaybackState(isPlaying: playWhenReady, hasItem: true)
     }
@@ -85,18 +102,24 @@ extension AudioPlayerEngine {
         switch event {
         case .interruptionBegan:
             // The system has already silenced us; remember whether to come back.
+            canResumeOnBluetooth = false
             resumeAfterInterruption = playWhenReady
             if playWhenReady { pausePlayback() }
         case .interruptionEnded(let shouldResume):
             if shouldResume, resumeAfterInterruption { play() }
             resumeAfterInterruption = false
         case .outputDeviceUnavailable:
-            // Headphones out: pause, and don't come back on our own.
+            // A disconnect must never turn a prior manual pause into a resumable one.
             resumeAfterInterruption = false
             if playWhenReady {
                 PlaybackLog.info("output went away; pausing", about: currentItem?.trackID)
                 pausePlayback()
+                canResumeOnBluetooth = true
             }
+        case .bluetoothOutputConnected:
+            guard canResumeOnBluetooth, currentItem != nil, !playWhenReady, !isPlaying,
+                  !hasEnded, lastError == nil, shouldResumeOnBluetooth?() == true else { return }
+            play()
         case .mediaServicesReset:
             PlaybackLog.warning("media services were reset; rebuilding the players", about: currentItem?.trackID)
             recovery.mediaServicesCameBack()

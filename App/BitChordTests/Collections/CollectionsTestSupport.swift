@@ -47,6 +47,8 @@ final class FakeCollectionsService: CollectionsService {
     private(set) var added: [(playlistId: String, videoIds: [String])] = []
     private(set) var removed: [(playlistId: String, entries: [PlaylistEntryRef])] = []
     private(set) var renamed: [(playlistId: String, title: String)] = []
+    private(set) var moved: [(playlistId: String, setVideoId: String, successorSetVideoId: String?)] = []
+    private(set) var reorderedLocal: [(browseId: String, videoIds: [String])] = []
     private(set) var deleted: [String] = []
     private(set) var libraryTokens: [String] = []
     private var created = 0
@@ -151,10 +153,13 @@ final class FakeCollectionsService: CollectionsService {
         return "PLnew\(created)"
     }
 
+    var onAdded: (() -> Void)?
+
     func addToPlaylist(playlistId: String, videoIds: [String]) async throws -> [String: String] {
         calls.append("add:\(playlistId)")
         if failWrites || addFailures.contains(playlistId) { throw Failure() }
         added.append((playlistId, videoIds))
+        onAdded?()
         allSongsById["VL\(playlistId)", default: []] += videoIds.map { Song(videoId: $0, title: $0, artist: "") }
         return Dictionary(uniqueKeysWithValues: videoIds.map { ($0, "set-\($0)") })
     }
@@ -167,6 +172,11 @@ final class FakeCollectionsService: CollectionsService {
     func renamePlaylist(playlistId: String, title: String) async throws {
         try write("rename:\(playlistId)")
         renamed.append((playlistId, title))
+    }
+
+    func moveInPlaylist(playlistId: String, setVideoId: String, successorSetVideoId: String?) async throws {
+        try write("move:\(playlistId)")
+        moved.append((playlistId, setVideoId, successorSetVideoId))
     }
 
     func deletePlaylist(playlistId: String) async throws {
@@ -257,6 +267,7 @@ final class FakeCollectionsService: CollectionsService {
     func dismissDownloadFailure(_ videoId: String) { downloads[videoId] = nil }
     func downloadRecordId(for browseId: String) -> String? { nil }
     func deleteDownloadedCollection(_ recordId: String) {}
+    func reorderDownloadedCollection(_ browseId: String, videoIds: [String]) { reorderedLocal.append((browseId, videoIds)) }
     func releaseIsDownloading(_ browseId: String) -> Bool { false }
     var isWaitingForWiFi = false
 }

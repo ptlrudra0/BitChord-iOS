@@ -1,99 +1,237 @@
+// Account and profile switcher overlay matching Android's dark-frosted floating selector panel.
+
 import BitChordCore
 import InnerTube
 import SwiftUI
+import UIKit
 
 /// The account and profile selector opened from the top bar's avatar and from "Listen as" (ports
 /// ui/components/AccountProfileSelector.kt and its host in MainActivity.kt).
-///
-/// Android drops a frosted card from under the top bar over a dimmed page; the iOS form of that is
-/// a sheet with a frosted background. Same contents: "Switch account", then each Google account's
-/// email with its Personal and Brand profiles (a tick on the active one), then Add account, Manage
-/// accounts (which turns every profile row into a red "Sign out" for its account) and Settings.
 struct ProfileSwitcher: View {
     @Environment(AppModel.self) private var model
     @Environment(AppRouter.self) private var router
+    @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var maxHeight: CGFloat? = nil
+    var onDismiss: (() -> Void)?
 
     var body: some View {
         let identity = AccountIdentity(model.accounts)
+        let reduceBlur = model.settings.reduceDynamicBlur || reduceTransparency
+        let dark = settings.themeMode.colorScheme.map { $0 == .dark } ?? (systemColorScheme == .dark)
         AccountProfileSelector(
             accounts: identity.accounts,
             activeAccountId: identity.activeAccountId,
             activeProfileId: identity.activeProfileId,
+            maxHeight: maxHeight,
+            reduceDynamicBlur: reduceBlur,
             onSelect: { account, profile in
                 Haptics.shared.play(.select)
-                Task { await model.accounts.selectProfile(accountId: account.accountId, profileId: profile.profileId) }
-                dismiss()
+                Task {
+                    await model.accounts.selectProfile(accountId: account.accountId, profileId: profile.profileId)
+                }
+                close()
             },
             onAddAccount: {
-                // Replaces this sheet with the sign-in one.
                 router.present(.googleSignIn)
             },
             onRemoveAccount: { account in
-                Task { await model.accounts.removeAccount(account.accountId) }
-                dismiss()
+                Task {
+                    await model.accounts.removeAccount(account.accountId)
+                }
+                close()
             },
             onOpenSettings: { Self.openSettings(router) }
         )
-        .presentationBackground(model.settings.reduceDynamicBlur ? AnyShapeStyle(Color(.systemBackground))
-                                                                  : AnyShapeStyle(.thinMaterial))
-        .presentationDragIndicator(.visible)
+        .background {
+            if onDismiss == nil {
+                ProfileSelectorCardSurface(
+                    shape: RoundedRectangle(cornerRadius: 28, style: .continuous),
+                    panelOrigin: .zero,
+                    backdrop: nil,
+                    dark: dark,
+                    reduceBlur: true
+                )
+            }
+        }
+    }
+
+    private func close() {
+        if let onDismiss {
+            onDismiss()
+        } else {
+            dismiss()
+        }
     }
 }
 
 extension ProfileSwitcher {
-    /// The selector's "Settings" row: closes the sheet and opens Settings, unless it is already open
-    /// under the account page (Android sets `showSettings = true`, which changes nothing then).
+    /// Closes the selector and opens Settings, unless Settings is already on the navigation stack.
     static func openSettings(_ router: AppRouter) {
         router.dismissSheet()
-        if !router.path(for: router.selectedTab).contains(.settings) { router.open(.settings) }
+        if !router.path(for: router.selectedTab).contains(.settings) {
+            router.open(.settings)
+        }
     }
 }
 
-/// The selector's list, apart from where its data comes from.
+/// Top-floating frosted glass account switcher overlay rendered directly above the active tab.
+struct FrostedProfileSwitcherOverlay: View {
+    let backdrop: OverlayBackdropRenderer.CapturedBackdrop?
+    let isExpanded: Bool
+    let onDismiss: () -> Void
+
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let dark = settings.themeMode.colorScheme.map { $0 == .dark } ?? (systemColorScheme == .dark)
+        let reduceBlur = settings.reduceDynamicBlur || reduceTransparency
+        let reduceMotion = settings.reduceAnimation || systemReduceMotion
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+
+        GeometryReader { proxy in
+            let isRegularWidth = proxy.size.width >= 680
+            let availableWidth = max(240, proxy.size.width - 40)
+            let panelWidth = isRegularWidth ? min(440, availableWidth) : availableWidth
+            let topPadding: CGFloat = isRegularWidth ? 92 : 58
+            let bottomPadding: CGFloat = isRegularWidth ? 28 : 34
+            let maxHeight = max(220, proxy.size.height - topPadding - bottomPadding)
+            let overlayOrigin = proxy.frame(in: .global).origin
+            let panelOrigin = CGPoint(
+                x: overlayOrigin.x + (proxy.size.width - panelWidth) / 2,
+                y: overlayOrigin.y + topPadding
+            )
+
+            ZStack(alignment: .top) {
+                Color.black
+                    .opacity(isExpanded ? (dark ? 0.48 : 0.30) : 0)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { onDismiss() }
+                    // Swallow incidental swipe drags on the dim scrim without stealing tap dismissal.
+                    .gesture(DragGesture(minimumDistance: 16))
+                    .accessibilityAction(.escape) { onDismiss() }
+
+                ProfileSwitcher(maxHeight: maxHeight, onDismiss: onDismiss)
+                    .frame(width: panelWidth)
+                    .background {
+                        ProfileSelectorCardSurface(
+                            shape: shape,
+                            panelOrigin: panelOrigin,
+                            backdrop: backdrop,
+                            dark: dark,
+                            reduceBlur: reduceBlur
+                        )
+                        .allowsHitTesting(false)
+                    }
+                    .clipShape(shape)
+                    .contentShape(shape)
+                    .overlay(
+                        shape.strokeBorder(
+                            dark ? Color.white.opacity(0.10) : Color.black.opacity(0.10),
+                            lineWidth: 0.5
+                        )
+                    )
+                    .compositingGroup()
+                    .shadow(color: .black.opacity(dark ? 0.42 : 0.18), radius: 24, y: 12)
+                    .scaleEffect(isExpanded || reduceMotion ? 1.0 : 0.96, anchor: .top)
+                    .opacity(isExpanded ? 1 : 0)
+                    .padding(.top, topPadding)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+        }
+        .ignoresSafeArea()
+        .inAppLayoutDirection()
+        .accessibilityIdentifier("sheet.profileSwitcher")
+    }
+}
+
+/// The selector's content: header, account headings, profile rows, and aligned menu action rows.
 struct AccountProfileSelector: View {
     let accounts: [GoogleAccountSession]
     let activeAccountId: String?
     let activeProfileId: String?
+    var maxHeight: CGFloat? = nil
+    var reduceDynamicBlur: Bool = false
     let onSelect: (GoogleAccountSession, YouTubeProfile) -> Void
     let onAddAccount: () -> Void
     let onRemoveAccount: (GoogleAccountSession) -> Void
     let onOpenSettings: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var managing = false
+    @State private var measuredContentHeight: CGFloat = 0
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                Text(L10n.switchAccount)
-                    .font(AppTheme.Typeface.titleLarge)
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(EdgeInsets(top: 18, leading: 20, bottom: 8, trailing: 20))
-                ForEach(accounts) { account in
-                    Text(ProfileSelectorText.accountHeading(account))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(EdgeInsets(top: 12, leading: 20, bottom: 4, trailing: 20))
-                    ForEach(account.profiles) { profile in
-                        let selected = account.accountId == activeAccountId && profile.profileId == activeProfileId
-                        ProfileRow(profile: profile, selected: selected, managing: managing) {
-                            if managing { onRemoveAccount(account) } else { onSelect(account, profile) }
+        let dark = colorScheme == .dark
+        let clampedHeight = maxHeight.map { min(measuredContentHeight, $0) } ?? measuredContentHeight
+        ScrollView(.vertical, showsIndicators: false) {
+            selectorList(dark: dark)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: measuredContentHeight > 0 ? clampedHeight : nil)
+        .fixedSize(horizontal: false, vertical: measuredContentHeight <= 0)
+    }
+
+    @ViewBuilder
+    private func selectorList(dark: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(L10n.switchAccount)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.primary)
+                .padding(.init(top: 18, leading: 20, bottom: 8, trailing: 20))
+                .accessibilityAddTraits(.isHeader)
+
+            ForEach(accounts) { account in
+                Text(ProfileSelectorText.accountHeading(account))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.init(top: 12, leading: 20, bottom: 4, trailing: 20))
+
+                ForEach(account.profiles, id: \.profileId) { profile in
+                    let selected = account.accountId == activeAccountId && profile.profileId == activeProfileId
+                    ProfileRow(
+                        profile: profile,
+                        selected: selected,
+                        managing: managing,
+                        dark: dark
+                    ) {
+                        if managing {
+                            onRemoveAccount(account)
+                        } else {
+                            onSelect(account, profile)
                         }
                     }
                 }
-                SelectorAction(symbol: "plus", label: L10n.addAccount, action: onAddAccount)
-                    .accessibilityIdentifier("profiles.addAccount")
-                SelectorAction(symbol: "person.2.badge.gearshape", label: L10n.manageAccounts) {
-                    withAnimation(.easeInOut(duration: 0.2)) { managing.toggle() }
-                }
-                .accessibilityIdentifier("profiles.manage")
-                SelectorAction(symbol: AppSymbol.settings, label: L10n.settings, action: onOpenSettings)
-                    .accessibilityIdentifier("profiles.settings")
             }
-            .padding(.bottom, 12)
+
+            SelectorActionRow(symbol: "plus", label: L10n.addAccount, onClick: onAddAccount)
+                .accessibilityIdentifier("profiles.addAccount")
+
+            SelectorActionRow(symbol: "xmark", label: L10n.manageAccounts) {
+                Haptics.shared.play(.select)
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    managing.toggle()
+                }
+            }
+            .accessibilityIdentifier("profiles.manage")
+
+            SelectorActionRow(symbol: AppSymbol.settings, label: L10n.settings, onClick: onOpenSettings)
+                .accessibilityIdentifier("profiles.settings")
         }
-        .scrollBounceBehavior(.basedOnSize)
+        .padding(.bottom, 14)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+            if abs(measuredContentHeight - newHeight) > 0.5 {
+                measuredContentHeight = newHeight
+            }
+        }
     }
 }
 
@@ -113,36 +251,73 @@ enum ProfileSelectorText {
     }
 }
 
-/// One profile: photo, name, handle; a tick on the active one, or "Sign out" while managing.
+/// Pixel-aligned smoked frosted surface drawn strictly inside the floating panel's rounded bounds.
+private struct ProfileSelectorCardSurface: View {
+    let shape: RoundedRectangle
+    let panelOrigin: CGPoint
+    let backdrop: OverlayBackdropRenderer.CapturedBackdrop?
+    let dark: Bool
+    let reduceBlur: Bool
+
+    var body: some View {
+        let solidColor = dark
+            ? Color(red: 0.05, green: 0.05, blue: 0.06)
+            : Color(red: 0.97, green: 0.97, blue: 0.98)
+
+        if reduceBlur || backdrop == nil {
+            shape.fill(solidColor)
+        } else if let backdrop {
+            Color.clear
+                .overlay(alignment: .topLeading) {
+                    Image(uiImage: backdrop.image)
+                        .resizable()
+                        .interpolation(.medium)
+                        .frame(width: backdrop.canvasSize.width, height: backdrop.canvasSize.height)
+                        .offset(x: -panelOrigin.x, y: -panelOrigin.y)
+                }
+                .overlay {
+                    shape.fill(solidColor.opacity(dark ? 0.78 : 0.80))
+                }
+                .clipShape(shape)
+        }
+    }
+}
+
+/// One profile: 38pt photo, name, handle/type; a crisp checkmark on the active one, or coral-red "Sign out" while managing.
 private struct ProfileRow: View {
     let profile: YouTubeProfile
     let selected: Bool
     let managing: Bool
+    let dark: Bool
     let action: () -> Void
 
     var body: some View {
+        let signOutColor = dark ? Color(red: 0.95, green: 0.56, blue: 0.53) : Color(.systemRed)
         Button(action: action) {
             HStack(spacing: 12) {
                 AccountAvatar(url: profile.avatar, size: 38)
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(profile.name)
+                        .font(.system(size: 16, weight: .regular))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Text(ProfileSelectorText.profileSubtitle(profile))
-                        .font(.footnote)
+                        .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+
                 if selected && !managing {
-                    Image(systemName: AppSymbol.check)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
                         .accessibilityHidden(true)
                 }
                 if managing {
                     Text(L10n.signOut)
-                        .foregroundStyle(.red)
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(signOutColor)
                         .transition(.opacity)
                 }
             }
@@ -159,25 +334,28 @@ private struct ProfileRow: View {
     }
 }
 
-/// Add account, Manage accounts, Settings.
-private struct SelectorAction: View {
+/// Menu action row whose leading icon matches the 38pt avatar width so labels align with profile names above.
+private struct SelectorActionRow: View {
     let symbol: String
     let label: String
-    let action: () -> Void
+    let onClick: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 16) {
+        Button(action: onClick) {
+            HStack(spacing: 12) {
                 Image(systemName: symbol)
-                    .font(.system(size: 18))
-                    .frame(width: 24)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 38, height: 24, alignment: .center)
                     .accessibilityHidden(true)
+
                 Text(label)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
             }
-            .foregroundStyle(.primary)
             .padding(.horizontal, 20)
-            .frame(minHeight: 52)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(SelectorRowStyle())
@@ -187,6 +365,6 @@ private struct SelectorAction: View {
 private struct SelectorRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(Color(.systemFill).opacity(configuration.isPressed ? 1 : 0))
+            .background(Color(.systemFill).opacity(configuration.isPressed ? 0.5 : 0))
     }
 }

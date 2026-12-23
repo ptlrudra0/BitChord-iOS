@@ -74,6 +74,10 @@ final class ProfileSwitchingTests: XCTestCase {
         XCTAssertTrue(TopBarPlacement(tab: .library, route: album, path: [album]).showsItems)
         XCTAssertFalse(TopBarPlacement(tab: .library, route: album, path: [album]).showsHistory)
         XCTAssertFalse(TopBarPlacement(tab: .home, route: .settings, path: [.settings]).showsItems)
+        // These pages add the account photo themselves: a second one from the shared bar would double it.
+        for route in [AppRoute.downloads, .localMusic, .offlineBackup] {
+            XCTAssertTrue(TopBarPlacement(tab: .library, route: route, path: [route]).hasLocalFolderToolbar)
+        }
         XCTAssertFalse(TopBarPlacement(tab: .home, route: .discord, path: [.settings, .account, .discord]).showsItems)
     }
 

@@ -127,6 +127,32 @@ final class HomeFeedTests: XCTestCase {
         XCTAssertEqual(withSupplement.state.value?.map(\.title), ["Charts"], "a supplement already on screen stays")
     }
 
+    func testEmptyRefreshPreservesTheVisibleFeedsNextPage() async {
+        let catalog = ScriptedCatalog()
+        catalog.homeAnswer = { HomeFeed(shelves: [shelf("Quick picks", ["a"])], continuation: "old") }
+        let feed = HomeFeedModel(supplementIds: [])
+        await feed.load(catalog, listener: nil, signedIn: false)
+        catalog.homeAnswer = { HomeFeed(shelves: [], continuation: "new") }
+        await feed.refresh(catalog, listener: nil, signedIn: false)
+        catalog.moreAnswer = { token in
+            HomeFeed(shelves: [shelf("Quick picks", ["b"]), shelf(token, ["c"])], continuation: nil)
+        }
+        await feed.loadMore(catalog)
+        XCTAssertEqual(feed.state.value?.map(\.title), ["Quick picks", "old"])
+    }
+
+    func testEmptyCoreAnswerKeepsTheShelvesBesideRecents() async {
+        let catalog = ScriptedCatalog()
+        catalog.homeAnswer = { HomeFeed(shelves: [shelf("Quick picks", ["a"])], continuation: "old") }
+        catalog.recentAnswer = { shelf("Recents", ["r"]) }
+        let feed = HomeFeedModel(supplementIds: [])
+        await feed.load(catalog, listener: "k", signedIn: true)
+        catalog.homeAnswer = { HomeFeed(shelves: [], continuation: "new") }
+        await feed.refresh(catalog, listener: "k", signedIn: true)
+        XCTAssertEqual(feed.state.value?.map(\.title), ["Recents", "Quick picks"])
+        XCTAssertEqual(feed.continuation, "old")
+    }
+
     func testPagingStopsWhenAPageAddsNothingNew() async throws {
         let catalog = ScriptedCatalog()
         catalog.homeAnswer = { HomeFeed(shelves: [shelf("Quick picks", ["a"])], continuation: "t1") }
@@ -146,6 +172,27 @@ final class HomeFeedTests: XCTestCase {
         XCTAssertNil(feed.continuation, "a page of repeats means the feed looped: stop, don't spin")
         await feed.loadMore(catalog)
         XCTAssertEqual(catalog.calls.filter { $0.hasPrefix("more:") }, ["more:t1", "more:t2"])
+    }
+
+    func testRefreshRetainsOnlyFailedPartsAndClearsSuccessfulEmptyParts() async {
+        let catalog = ScriptedCatalog()
+        catalog.homeAnswer = { HomeFeed(shelves: [shelf("Old", ["a"])], continuation: nil) }
+        catalog.recentAnswer = { shelf("Recents", ["r"]) }
+        catalog.supplementAnswers["extra"] = { [shelf("Explore", ["x", "y"])] }
+        let feed = HomeFeedModel(supplementIds: ["extra"])
+        await feed.load(catalog, listener: "k", signedIn: true)
+
+        catalog.homeAnswer = { HomeFeed(shelves: [shelf("New", ["a"]), shelf("Recently played", ["stale"])], continuation: nil) }
+        catalog.recentAnswer = { throw URLError(.timedOut) }
+        catalog.supplementAnswers["extra"] = { throw URLError(.timedOut) }
+        await feed.refresh(catalog, listener: "k", signedIn: true)
+        XCTAssertEqual(feed.state.value?.map(\.title), ["Recents", "New", "Explore"])
+        XCTAssertEqual(feed.state.value?.first?.items.first?.videoId, "r")
+
+        catalog.recentAnswer = { nil }
+        catalog.supplementAnswers["extra"] = { [] }
+        await feed.refresh(catalog, listener: "k", signedIn: true)
+        XCTAssertEqual(feed.state.value?.map(\.title), ["New"])
     }
 
     func testPullToRefreshKeepsTheFeedOnScreenAndSwapsItInPlace() async throws {
@@ -397,23 +444,17 @@ extension HomeFeedTests {
     /// the reader was, so opening Home walked the whole continuation chain with the list at the
     /// top. HomeScreen.kt only pages while one of the last three shelves is on screen.
     ///
-    /// The recorded first page is short (four shelves, the tail on screen), so it legitimately
-    /// asks for page two once. That page adds two shelves and pushes the tail below the fold: no
-    /// further request may follow while the reader stays at the top.
+    /// At phone height the first page already fills the screen. Wait for real shelves with a
+    /// continuation before checking that the untouched feed stays on the first page.
     func testHomeDoesNotPageWhileTheTailIsOffScreen() async throws {
         let app = makeBrowseTestApp()
-        await host(HomeScreen(), app: app, timeout: 5) { Self.continuationRequests() > 0 }
-        // Let page two land and the page settle: the count must hold still for a stretch long
-        // enough that a further request, if Home still walked the chain, would have shown up.
-        var seen = Self.continuationRequests()
-        var quietSince = Date()
-        let giveUp = Date().addingTimeInterval(20)
-        while Date().timeIntervalSince(quietSince) < 1.5, Date() < giveUp {
-            try await Task.sleep(for: .milliseconds(100))
-            let now = Self.continuationRequests()
-            if now != seen { seen = now; quietSince = Date() }
+        await host(HomeScreen(), app: app, timeout: 5) {
+            app.homeFeed.state.value?.isEmpty == false && app.homeFeed.continuation != nil
         }
-        XCTAssertEqual(Self.continuationRequests(), 1, InnerTubeStub.requests.joined(separator: "\n"))
+        XCTAssertFalse(try XCTUnwrap(app.homeFeed.state.value).isEmpty)
+        XCTAssertNotNil(app.homeFeed.continuation)
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertEqual(Self.continuationRequests(), 0, InnerTubeStub.requests.joined(separator: "\n"))
     }
 
     /// With the whole feed on screen (a very tall window), the real shelves' rows appear — so the

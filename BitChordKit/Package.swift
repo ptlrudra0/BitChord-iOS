@@ -62,6 +62,7 @@ let modules: [(name: String, dependencies: [Target.Dependency])] = [
 /// alone isn't enough: a sibling's module is built either way).
 let extraTestDependencies: [String: [String]] = [
     "AudioCache": ["StreamResolution"],
+    "Automix": ["AudioDSP"],
     "Downloads": ["StreamResolution"],
     // The Playback tests name AudioDSP's LoudnessReadout directly (the processor protocol hands one
     // to the engine); declaring it keeps that a contract rather than a transitive accident.
@@ -95,7 +96,7 @@ let package = Package(
         // Always optimized, as the Android CMake build does: at -O0 every std::complex
         // multiply is an out-of-line call and one track's analysis takes ten times longer.
         // Never -ffast-math: the analyzer is tuned against exact IEEE behaviour.
-        .target(name: "AutomixAnalyzer", cxxSettings: [.unsafeFlags(["-O3"])]),
+        .target(name: "AutomixAnalyzer", cxxSettings: [.unsafeFlags(["-O3"])], linkerSettings: [.linkedFramework("Accelerate")]),
         .target(name: "CrashReporting", dependencies: ["Sentry"], linkerSettings: [.linkedLibrary("c++")]),
         // Sentry's own package makes every build download all seven of its variants (915 MB); this
         // is the one it calls Sentry. URL and checksum are from its Package.swift at 9.37.0.

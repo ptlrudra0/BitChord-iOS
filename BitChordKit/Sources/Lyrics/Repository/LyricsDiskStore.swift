@@ -49,6 +49,7 @@ public final class LyricsDiskStore: Sendable {
     }
 
     public func save(_ result: LyricsResult, for videoId: String) {
+        guard result.source != .spicyLyrics else { return }
         guard let file = file(for: videoId, in: directory),
               let data = try? JSONEncoder().encode(Saved(version: Self.version, source: result.source.rawValue, lines: result.lines)) else { return }
         Self.prepare(directory, excludedFromBackup: true)
@@ -62,6 +63,10 @@ public final class LyricsDiskStore: Sendable {
         guard let file = file(for: videoId, in: directory), let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode(Saved.self, from: data), saved.version == Self.version,
               let source = LyricsSource(rawValue: saved.source), !saved.lines.isEmpty else { return nil }
+        if source == .spicyLyrics {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
         // Saved before last words were given a length, a file keeps the clipped ones until the
         // next lookup that succeeds writes it again.
         return LyricsResult(source: source, lines: saved.lines.holdingClippedLastWords())
@@ -139,7 +144,9 @@ public final class LyricsDiskStore: Sendable {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         var choice = LyricsSongChoice()
         if let source = saved.source.flatMap(LyricsSource.init(rawValue:)), let lines = saved.lines, !lines.isEmpty {
-            choice.picked = LyricsResult(source: source, lines: lines.holdingClippedLastWords())
+            if source != .spicyLyrics {
+                choice.picked = LyricsResult(source: source, lines: lines.holdingClippedLastWords())
+            }
         }
         for offset in saved.offsets ?? [] {
             let source = offset.source.flatMap(LyricsSource.init(rawValue:))
@@ -150,6 +157,8 @@ public final class LyricsDiskStore: Sendable {
 
     private func writeChoice(_ choice: LyricsSongChoice, for videoId: String) {
         guard let file = choiceFile(for: videoId), let folder = choicesDirectory else { return }
+        var choice = choice
+        if choice.picked?.source == .spicyLyrics { choice.picked = nil }
         guard choice != LyricsSongChoice() else {
             try? FileManager.default.removeItem(at: file)
             return
