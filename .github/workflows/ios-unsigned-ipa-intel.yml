@@ -1,0 +1,97 @@
+# Builds BitChord for iOS without any signing identity and publishes the .app as an
+# unsigned .ipa on a release, so it can be installed with AltStore or SideStore and a
+# free Apple ID. Nothing here needs an Apple developer account or a Mac.
+#
+# The build itself is the project's own: the same workspace, scheme and flags the
+# upstream Tests workflow uses (BitChord.xcworkspace / scheme BitChord, package plugin
+# and macro validation skipped). The only additions are the unsigned build settings,
+# the packaging step and the release upload.
+name: Unsigned IPA (Intel runner)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: intel-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    name: Build unsigned IPA
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest installed Xcode
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          XC="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          echo "Using $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build (no code signing)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace BitChord.xcworkspace \
+            -scheme BitChord \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            ENABLE_BITCODE=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            -jobs "$(sysctl -n hw.ncpu)" \
+            build
+
+      - name: Package the app into an unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="$(find .build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)"
+          if [ -z "$APP" ]; then echo "no .app produced"; exit 1; fi
+          echo "app: $APP"
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" || echo 0)"
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist" || echo 0)"
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "APP_BUILD=$BUILD" >> "$GITHUB_ENV"
+          rm -rf Payload BitChord-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry BitChord-unsigned.ipa Payload
+          ls -lh BitChord-unsigned.ipa
+
+      - name: Keep the IPA as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BitChord-unsigned-ipa
+          path: BitChord-unsigned.ipa
+          retention-days: 30
+
+      - name: Publish it on a release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="build-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" BitChord-unsigned.ipa \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "BitChord $APP_VERSION ($APP_BUILD) unsigned" \
+            --notes "Unsigned BitChord build for iPhone and iPad, built by GitHub Actions.
+
+          Install with AltStore or SideStore and a free Apple ID. The app is unsigned, so the tool signs it with your own free Apple ID, and it has to be refreshed every 7 days.
+
+          Built from $GITHUB_SHA. Upstream: https://github.com/maanya145/BitChord-iOS (GPLv3)." \
+            --latest
