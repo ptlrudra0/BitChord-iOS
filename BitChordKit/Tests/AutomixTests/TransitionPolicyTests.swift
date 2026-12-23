@@ -49,6 +49,17 @@ final class TransitionPolicyTests: XCTestCase {
         XCTAssertEqual(verdict.reasons, ["tempo-distance"])
     }
 
+    func testReasonsReadMostDisqualifyingFirst() {
+        // Both fail at once: the confidence floor is the more fundamental of the two, and callers
+        // route on `reasons.first`.
+        let verdict = TransitionPolicy.assessTier(
+            AnalysisFixtures.track(bpm: 120, confidence: 0.4),
+            AnalysisFixtures.track(bpm: 128, confidence: 0.4)
+        )
+        XCTAssertEqual(verdict.tier, .djAssisted)
+        XCTAssertEqual(verdict.reasons, ["beat-confidence", "tempo-distance"])
+    }
+
     func testTrustedGridsWithinFourPercentAreBeatMatched() {
         let verdict = TransitionPolicy.assessTier(
             AnalysisFixtures.track(bpm: 124, confidence: 0.8),

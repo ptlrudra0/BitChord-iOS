@@ -359,6 +359,12 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertNil(try credentials.string(forKey: "discord_token"), "an empty value forgets the credential")
     }
 
+    func testTheRetiredPaxSenixKeyIsForgotten() throws {
+        try credentials.setString("secret-paxsenix", forKey: "paxsenix_api_key")
+        _ = makeSettings()
+        XCTAssertNil(try credentials.string(forKey: "paxsenix_api_key"))
+    }
+
     func testBundledLastfmKeysApplyUntilTheUserSetsTheirOwn() {
         let bundled = AppSettings(defaults: defaults, credentials: credentials, bundledLastfmAPIKey: "build-key", bundledLastfmSecret: "build-secret")
         XCTAssertEqual(bundled.lastfmApiKey, "build-key")
@@ -554,9 +560,9 @@ final class AppSettingsTests: XCTestCase {
         defaults.set("LYRICS_PLUS,PAXSENIX,PAXSENIX_SPOTIFY,PAXSENIX_MUSIXMATCH,BETTER_LYRICS,KUGOU,LRCLIB,MUSIXMATCH,GENIUS,BINI_LYRICS,BETTER_LYRICS_PORTATO,UNISON,YOUTUBE_TRANSCRIPT,YOUTUBE_MUSIC", forKey: "lyrics_sources_seen")
         defaults.set("PAXSENIX,LRCLIB,MUSIXMATCH,KUGOU,PAXSENIX_SPOTIFY,GENIUS", forKey: "lyrics_source_order")
         let s = makeSettings()
-        XCTAssertEqual(s.lyricsSources, [.lrcRed, .kuGou, .lrcLib], "lrc.red came after that build, so it is on")
+        XCTAssertEqual(s.lyricsSources, [.lrcRed, .spicyLyrics, .kuGou, .lrcLib], "new sources come on by default")
         XCTAssertEqual(s.lyricsSourceOrder.filter { [.lrcLib, .kuGou, .genius].contains($0) }, [.lrcLib, .kuGou, .genius])
-        XCTAssertEqual(s.enabledLyricsSourcesInOrder, [.lrcRed, .lrcLib, .kuGou])
+        XCTAssertEqual(s.enabledLyricsSourcesInOrder, [.lrcRed, .spicyLyrics, .lrcLib, .kuGou])
         XCTAssertEqual(Set(s.lyricsSourceOrder), Set(LyricsSource.offered))
 
         defaults.set("PAXSENIX_MUSIXMATCH,MUSIXMATCH", forKey: "lyrics_sources")
@@ -584,6 +590,17 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(s.audioQualityWifi, .low)
         XCTAssertEqual(s.audioQualityCellular, .low)
         XCTAssertNil(defaults.object(forKey: "audio_quality"))
+    }
+
+    func testPartialImportUsesLegacyThemeOnlyWhenModernThemeIsAbsent() {
+        let settings = makeSettings()
+        settings.playerTheme = .simple
+        settings.importPrefs(["legacy_mesh_gradient": .bool(true)], replacing: false)
+        XCTAssertEqual(settings.playerTheme, .legacy)
+        settings.importPrefs(["legacy_mesh_gradient": .bool(false)], replacing: false)
+        XCTAssertEqual(settings.playerTheme, .default)
+        settings.importPrefs(["legacy_mesh_gradient": .bool(true), "player_theme": .string("SIMPLE")], replacing: false)
+        XCTAssertEqual(settings.playerTheme, .simple)
     }
 
     /// Direct source stream was a switch before Queue only, and still is on Android: on keeps

@@ -215,13 +215,15 @@ final class BeatTracker: @unchecked Sendable {
             if isMaximum { peaks.append(index) }
         }
 
-        // Collapse adjacent frames that tied for the maximum onto their mean.
+        // Collapse adjacent frames that tied for the maximum onto their mean. Chained against the
+        // previous raw peak, not the running mean: the mean of a tie run walks to its middle, so a
+        // run of three or more plateaued frames would fragment into several peaks a frame apart.
         var deduped: [Int] = []
         var index = 0
         while index < peaks.count {
             var mean = Double(peaks[index])
             var count = 1
-            while index + 1 < peaks.count && Double(peaks[index + 1]) - mean <= 1 {
+            while index + 1 < peaks.count && peaks[index + 1] - peaks[index] <= 1 {
                 index += 1
                 count += 1
                 mean += (Double(peaks[index]) - mean) / Double(count)

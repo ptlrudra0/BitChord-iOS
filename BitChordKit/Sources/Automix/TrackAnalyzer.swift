@@ -204,11 +204,11 @@ public final class TrackAnalyzer: @unchecked Sendable {
         // match on the network for a track that will never be mixed.
         if stopped { return }
         if isAnalysing(trackId) { return }
-        guard let analysisURI = analysisURI(for: trackId, playbackURI: uri) else { return }
-
-        // Queued before the cache is even consulted, so a track measured in an earlier session
-        // short-circuits the whole path rather than being re-earned from evicted audio.
+        // Queued before the cache is even consulted, and before the source is resolved, so a track
+        // measured in an earlier session short-circuits the whole path rather than being re-earned
+        // from evicted audio, even when its catalogue match is offline or missing.
         restoreOnce(trackId)
+        guard let analysisURI = analysisURI(for: trackId, playbackURI: uri) else { return }
 
         let local = AutomixLocalAudioSource.isLocal(analysisURI)
         let videoId = analysisURI.automixQueryParameter("v")
@@ -425,6 +425,9 @@ public final class TrackAnalyzer: @unchecked Sendable {
             guard let length = await AutomixAudioDecoder.containerDuration(of: candidate.fileURL), length > 0 else { continue }
             if abs(length - durationSeconds) > Self.renditionDurationTolerance {
                 Self.logger.debug("Rendition \(candidate.key, privacy: .public) rejected for \(trackId, privacy: .public): \(length)s against \(durationSeconds)s expected")
+                // Written off rather than merely skipped: the length is a property of the file, so
+                // every later tick would read the same header and reach the same answer.
+                _ = withLock { badRenditions.insert(candidate.key) }
                 continue
             }
             if candidate.key != own {
@@ -656,7 +659,7 @@ public final class TrackAnalyzer: @unchecked Sendable {
         let head = await region(copy.url, from: 0, to: min(window, effectiveDuration), features: features)
         if stopped { return WholeTrack() }
         let tail = tailStart > window / 2
-            ? await region(copy.url, from: tailStart, to: effectiveDuration, features: features)
+            ? await region(copy.url, from: tailStart, to: effectiveDuration, features: features, maskFromEnd: true)
             : nil
         // An abort during the tail leaves `tail` nil, which is indistinguishable from a window the
         // models found nothing in; a result assembled from a half-finished analysis is worse than none.
@@ -721,7 +724,8 @@ public final class TrackAnalyzer: @unchecked Sendable {
         from start: Double,
         to end: Double,
         features: TrackFeatures.Features?,
-        deriveFeatures: Bool = false
+        deriveFeatures: Bool = false,
+        maskFromEnd: Bool = false
     ) async -> Region? {
         let abort: @Sendable () -> Bool = { [weak self] in self?.stopped ?? true }
         guard let stereo = await AutomixLocalAudioSource.withAccess(to: url, {
@@ -748,7 +752,9 @@ public final class TrackAnalyzer: @unchecked Sendable {
             )
             return Region(
                 grid: forModel.flatMap { tracker.track($0, offsetSeconds: stereo.startSeconds) },
-                vocalMask: features.flatMap { Self.vocalMask(stereo, features: $0, actualStart: stereo.startSeconds, vocals: vocals) },
+                vocalMask: features.flatMap {
+                    Self.vocalMask(stereo, features: $0, actualStart: stereo.startSeconds, vocals: vocals, fromEnd: maskFromEnd)
+                },
                 seconds: seconds,
                 features: derived
             )
@@ -790,30 +796,45 @@ public final class TrackAnalyzer: @unchecked Sendable {
         _ stereo: AutomixAudioDecoder.StereoPCM,
         features: TrackFeatures.Features,
         actualStart: Double,
-        vocals: VocalTracker
+        vocals: VocalTracker,
+        fromEnd: Bool
     ) -> [Double]? {
         let curve = features.energyCurve
         // Android asks whether the native front end loaded; here the equivalent question is
         // whether there is a model to run, asked before the channels are copied and resampled.
         if curve.isEmpty || !vocals.isConfigured { return nil }
 
-        // The beat model's window is longer than the vocal model's fixed input, so the region is
-        // trimmed rather than refused. Two frames of margin absorb the ±1 sample a rate conversion
-        // can land on.
-        let maxSeconds = Double(VocalTracker.fixedFrames - 2) * Double(VocalSpectrogram.hop) / VocalSpectrogram.sampleRate
-        let maxSamples = min(Int(maxSeconds * stereo.sampleRate), stereo.left.count)
-        if maxSamples <= 0 { return nil }
-        let left = maxSamples < stereo.left.count ? Array(stereo.left.prefix(maxSamples)) : stereo.left
-        let right = maxSamples < stereo.right.count ? Array(stereo.right.prefix(maxSamples)) : stereo.right
+        let frames = min(stereo.left.count, stereo.right.count)
+        guard let window = maskWindow(sampleCount: frames, sampleRate: stereo.sampleRate, fromEnd: fromEnd)
+        else { return nil }
+        let span = window.offset ..< (window.offset + window.count)
+        let left = Array(stereo.left[span])
+        let right = Array(stereo.right[span])
 
         guard let values = vocals.track(left: left, right: right, sampleRate: stereo.sampleRate) else { return nil }
 
+        // A window taken from the end starts later in the track, and the model's clock starts with
+        // it: without the shift every tail frame would be looked up where the head's would be.
+        let windowStart = actualStart + Double(window.offset) / stereo.sampleRate
         var mask = [Double](repeating: neutralVocal, count: curve.count)
         for index in curve.indices {
-            let frame = Int((curve[index].time - actualStart) * VocalSpectrogram.frameRate)
+            let frame = Int((curve[index].time - windowStart) * VocalSpectrogram.frameRate)
             if values.indices.contains(frame) { mask[index] = Double(values[frame]) }
         }
         return mask
+    }
+
+    /// The span of a decoded region the vocal model can take, as a sample offset and length.
+    /// The model's fixed input is shorter than the beat model's window, so the region is trimmed
+    /// rather than refused — from the end for the tail, where the mix-out the policy scores is,
+    /// and from the start for the head. Two frames of margin absorb the ±1 sample a rate
+    /// conversion can land on.
+    static func maskWindow(sampleCount: Int, sampleRate: Double, fromEnd: Bool) -> (offset: Int, count: Int)? {
+        guard sampleCount > 0, sampleRate > 0 else { return nil }
+        let maxSeconds = Double(VocalTracker.fixedFrames - 2) * Double(VocalSpectrogram.hop) / VocalSpectrogram.sampleRate
+        let maxSamples = min(Int(maxSeconds * sampleRate), sampleCount)
+        if maxSamples <= 0 { return nil }
+        return (fromEnd ? sampleCount - maxSamples : 0, maxSamples)
     }
 
     /// Overlays the head and tail masks onto one full-length curve, or nil when neither ran —

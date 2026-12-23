@@ -33,10 +33,10 @@ struct BrowseNavigator {
     /// nothing for an artist.
     func openCardMenu(_ item: ShelfItem) {
         if let song = item.shelfSong {
-            Haptics.shared.play(.tap)
+            Haptics.shared.play(.select)
             router.present(.songActions(song))
         } else if let page = item.shelfBrowseItem, page.type != .artist {
-            Haptics.shared.play(.tap)
+            Haptics.shared.play(.select)
             router.present(.browseActions(page))
         }
     }
@@ -60,7 +60,8 @@ struct BrowseNavigator {
     func openRecent(_ entity: SearchHistoryEntity) {
         switch entity.entityType {
         case .track:
-            let song = Song(videoId: entity.id, title: entity.title, artist: entity.subtitle, thumbnailUrl: entity.artworkUrl)
+            let song = Song(videoId: entity.id, title: entity.title, artist: entity.subtitle,
+                            thumbnailUrl: entity.artworkUrl, isVideo: entity.isVideo)
             player.playSong(song, source: QueueSource(title: entity.title, type: .search))
         case .album, .artist, .playlist:
             let fallback: BrowseType = switch entity.entityType {

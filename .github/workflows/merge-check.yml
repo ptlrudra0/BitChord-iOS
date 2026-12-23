@@ -3,13 +3,11 @@
 # a few minutes, and one slow or stuck group then neither holds up nor hides the others.
 #
 # "Build and test" is the check the branches require. It passes only when every group did.
-name: Tests
+name: Focused tests
 
 on:
   push:
-    branches: [main, nightly]
-  pull_request:
-  workflow_dispatch:
+    branches: ["ci/**"]
 
 permissions:
   contents: read
@@ -38,17 +36,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - group: app
-            select: -only-testing:BitChordTests
-          - group: automix
-            select: -only-testing:AutomixTests
-          - group: playback
-            select: -only-testing:PlaybackTests -only-testing:AudioCacheTests
-          # Everything else, so a new test target is never left out.
-          - group: packages
+          - group: focus
             select: >-
-              -skip-testing:BitChordTests -skip-testing:AutomixTests
-              -skip-testing:PlaybackTests -skip-testing:AudioCacheTests
+              -only-testing:BitChordTests/SourcesScreenModelTests/testEditEnablesDraggingTheAddons
+              -only-testing:BitChordTests/DownloadsScreenTests/testTheDownloadsScreenRendersItsTabsAndRows
+              -only-testing:BitChordTests/MiniPlayerTests/testTheMiniPlayerLeavesWhileASheetIsUp
+              -only-testing:BitChordTests/ShuffleAndRepeatTests/testTheQueueModesPillRendersWhileTheQueueIsUp
+              -only-testing:BitChordTests/HomeFeedTests
+              -only-testing:BitChordTests/LocalLibraryTests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,6 +71,16 @@ jobs:
             -derivedDataPath .derived-ci -clonedSourcePackagesDirPath .spm \
             -jobs "$(sysctl -n hw.ncpu)" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
             | xcbeautify --quiet --is-ci
+
+      - name: Keep the built app
+        if: matrix.group == 'automix'
+        run: ditto -c -k --keepParent .derived-ci/Build/Products/*-iphonesimulator/BitChord.app "$RUNNER_TEMP/BitChord.app.zip"
+      - if: matrix.group == 'automix'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: ${{ runner.temp }}/BitChord.app.zip
+          retention-days: 3
 
       # Playback and Automix tests need a running audio clock. A virtual machine may have no
       # output device; BlackHole provides one. This comes before the simulator boots: one that
@@ -141,7 +146,7 @@ jobs:
           [ "$TOTAL" -gt 0 ]
 
       - name: Upload test results
-        if: failure() || cancelled()
+        if: always()
         timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -43,7 +43,7 @@ public enum EmbeddedLyrics {
     /// how most taggers store lyrics and what an MP3's `USLT` usually holds. Nil when there is
     /// nothing to show.
     static func lines(_ raw: String) -> [LyricLine]? {
-        let synced = LRCFormat.parse(raw)
+        let synced = LRCFormat.parse(raw, embedded: true)
         if synced.contains(where: { !$0.text.kIsBlank }) { return synced }
         // An LRC header with no stamped lines under it (`[ar:…]`, `[length:…]`) is metadata,
         // not words to sing.
@@ -149,7 +149,7 @@ public enum EmbeddedLyrics {
         } else if isMP4(bytes) {
             found = mp4(bytes)
         } else if bytes.starts(with: id3Magic) {
-            found = id3(bytes)
+            found = ID3Lyrics.read(bytes) ?? id3(bytes)
         } else {
             found = nil
         }

@@ -48,7 +48,7 @@ Where iOS cannot do what Android does, the port uses the closest iOS equivalent 
 
 ### Lyrics
 
-- Synced lyrics with line and word highlighting, gathered from several providers: lrc.red, LRCLIB, Genius, KuGou, BetterLyrics, BiniLyrics, LyricsPlus, Unison and YouTube Music.
+- Synced lyrics with line and word highlighting, gathered from several providers: lrc.red, LRCLIB, Genius, KuGou, BetterLyrics, BetterLyrics Portato, BiniLyrics, LyricsPlus, Unison, YouTube Music and YouTube captions.
 - Choose and reorder providers, adjust the timing offset, and translate lyrics into another language.
 - Share selected lines as an image card.
 - Lyrics are kept on the device per track.
@@ -207,7 +207,7 @@ The top of `BitChordKit/Package.swift` lists the Android source each module port
 
 ## Contributing
 
-Contributions are welcome. Read the [contributing guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) before you open a pull request. Pull requests target `nightly`; `main` is the latest release. For anything larger than a bug fix, open an issue first.
+Contributions are welcome. Read the [contributing guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) before you open a pull request. Pull requests target `main`. For anything larger than a bug fix, open an issue first.
 
 ## Credits
 
@@ -233,7 +233,7 @@ Thanks also to the [contributors to BitChord for Android](https://github.com/kus
 
 ### Services
 
-Lyrics come from lrc.red, LRCLIB, Genius, KuGou, BetterLyrics, BiniLyrics, LyricsPlus, Unison and YouTube Music; earlier builds also asked SimpMusic and Megalobiz. Animated covers come from Apple Music, Tidal, Spotify and a community canvas index. Listen Together uses the BitChord Listen Together backend from the Android project. Thanks to the people who run these services.
+Lyrics come from lrc.red, LRCLIB, Genius, KuGou, BetterLyrics, BetterLyrics Portato, BiniLyrics, LyricsPlus, Unison, YouTube Music and YouTube captions; earlier builds also asked SimpMusic and Megalobiz. Animated covers come from Apple Music, Tidal, Spotify and a community canvas index. Listen Together uses the BitChord Listen Together backend from the Android project. Thanks to the people who run these services.
 
 ## Disclaimer and legal notice
 

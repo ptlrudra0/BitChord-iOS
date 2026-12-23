@@ -2,6 +2,7 @@ import BitChordCore
 import Downloads
 import InnerTube
 import SwiftUI
+import UIKit
 
 // The trailing items of MainActivity.kt's FrostedTopBar (the `actions` block, ~lines 3090–3200),
 // placed by RootTabView on every page of every tab: the update arrow (Home's own page only, while
@@ -38,6 +39,14 @@ struct TopBarPlacement: Equatable {
         showsItems && tab == .home && route == nil
     }
 
+    /// These pages place the account photo themselves, after their own buttons.
+    var hasLocalFolderToolbar: Bool {
+        switch route {
+        case .folder, .networkLibrary, .offlineBackup: true
+        default: false
+        }
+    }
+
     enum SortButton: Equatable {
         case songs(browseId: String)
         case library
@@ -72,36 +81,118 @@ private struct AppTopBarItems: ViewModifier {
 
     func body(content: Content) -> some View {
         let update = placement.showsUpdate ? AppUpdateNotice.shared.available : nil
-        content.toolbar {
-            if let update {
-                ToolbarItem(placement: .topBarTrailing) {
-                    TopBarUpdateButton(version: update.version)
-                }
-                // Its own glass, rather than one capsule with the photo.
-                if #available(iOS 26, *) {
-                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                }
+        content
+            .background {
+                TopBarNavigationRedraw(
+                    playerPresented: router.nowPlaying.isPresented,
+                    sheetPresented: router.sheet != nil,
+                    showsAccount: placement.showsItems
+                )
             }
-            if placement.showsItems {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if placement.showsHistory {
-                        Button {
-                            router.open(.history)
-                        } label: {
-                            Image(systemName: AppSymbol.history)
+            .toolbar {
+                if let update {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        TopBarUpdateButton(version: update.version)
+                    }
+                    // Its own glass, rather than one capsule with the photo.
+                    if #available(iOS 26, *) {
+                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                    }
+                }
+                if placement.showsItems {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if placement.showsHistory {
+                            Button {
+                                router.open(.history)
+                            } label: {
+                                Image(systemName: AppSymbol.history)
+                            }
+                            .accessibilityLabel(L10n.listeningHistory)
+                            .accessibilityIdentifier("topBar.history")
                         }
-                        .accessibilityLabel(L10n.listeningHistory)
-                        .accessibilityIdentifier("topBar.history")
+                        switch placement.sortButton {
+                        case .songs(let browseId): SongSortButton(browseId: browseId)
+                        case .library: LibrarySortButton()
+                        case nil: EmptyView()
+                        }
+                        TopBarDownloadButton()
                     }
-                    switch placement.sortButton {
-                    case .songs(let browseId): SongSortButton(browseId: browseId)
-                    case .library: LibrarySortButton()
-                    case nil: EmptyView()
+                }
+                if (placement.route == nil || placement.showsItems) && !placement.hasLocalFolderToolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        TopBarAccountButton()
+                            .opacity(placement.showsItems ? 1 : 0)
+                            .allowsHitTesting(placement.showsItems)
+                            .accessibilityHidden(!placement.showsItems)
                     }
-                    TopBarDownloadButton()
-                    TopBarAccountButton()
                 }
             }
+    }
+}
+
+/// Forces UIKit's `UINavigationBar` to lay out trailing bar items after route pops, tab switches,
+/// and `.fullScreenCover` dismissals (with `.presentationBackground(.clear)`, UIKit does not fire
+/// `viewDidAppear` on the presenting navigation controller when closing Now Playing).
+private struct TopBarNavigationRedraw: UIViewControllerRepresentable {
+    let playerPresented: Bool
+    let sheetPresented: Bool
+    let showsAccount: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        let wasPresented = context.coordinator.wasPlayerPresented
+        let wasSheet = context.coordinator.wasSheetPresented
+        let couldShowAccount = context.coordinator.wasShowingAccount
+        context.coordinator.wasPlayerPresented = playerPresented
+        context.coordinator.wasSheetPresented = sheetPresented
+        context.coordinator.wasShowingAccount = showsAccount
+
+        let coverJustClosed = wasPresented && !playerPresented
+        let sheetJustClosed = wasSheet && !sheetPresented
+        let accountRestored = !couldShowAccount && showsAccount
+        if coverJustClosed || sheetJustClosed || accountRestored {
+            controller.scheduleRedraw()
+        }
+    }
+
+    final class Coordinator {
+        var wasPlayerPresented = false
+        var wasSheetPresented = false
+        var wasShowingAccount = true
+    }
+
+    final class Controller: UIViewController {
+        private var pendingWork: [DispatchWorkItem] = []
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            redrawNow()
+        }
+
+        func scheduleRedraw() {
+            cancelPending()
+            redrawNow()
+            for delay in [0.06, 0.25] {
+                let work = DispatchWorkItem { [weak self] in
+                    self?.redrawNow()
+                }
+                pendingWork.append(work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            }
+        }
+
+        private func cancelPending() {
+            for work in pendingWork { work.cancel() }
+            pendingWork.removeAll()
+        }
+
+        private func redrawNow() {
+            guard let navBar = navigationController?.navigationBar else { return }
+            navBar.setNeedsLayout()
+            navBar.layoutIfNeeded()
         }
     }
 }

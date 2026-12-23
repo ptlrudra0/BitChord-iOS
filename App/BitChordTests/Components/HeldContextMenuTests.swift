@@ -65,6 +65,20 @@ final class SongMenuRowsTests: XCTestCase {
         XCTAssertEqual(rows.map(\.label), [L10n.startRadio, L10n.playNext, L10n.addToQueue])
     }
 
+    /// A song row that carries no album or artist id still offers both rows (the tap looks them up,
+    /// as Android's menu does on open); a file on the device does not.
+    func testASongWithoutLinkIdsStillOffersOpenAlbumAndArtist() {
+        var song = CollectionsFixtures.song("bare1", "Instant Crush")
+        song.albumId = nil
+        song.artistId = nil
+        let (model, _, _) = makeCollectionsTestModel(self)
+        let rows = SongMenuModel.rows(SongMenuModel.input(of: song, model: model, player: model.player))
+        XCTAssertTrue(rows.contains(.openAlbum) && rows.contains(.openArtist))
+        song.localUri = "file:///music/instant-crush.m4a"
+        let local = SongMenuModel.rows(SongMenuModel.input(of: song, model: model, player: model.player))
+        XCTAssertFalse(local.contains(.openAlbum) || local.contains(.openArtist))
+    }
+
     /// The download row follows the download's whole life, with the value the sheet draws beside it.
     func testTheDownloadRowFollowsTheDownloadsWholeLife() {
         func row(_ state: DownloadState?, isDownloaded: Bool = false, isOffline: Bool = false,
@@ -281,6 +295,7 @@ final class HeldMenuAndSheetAgreementTests: XCTestCase {
         let card = BrowseItem(browseId: "VLPLmine", title: "Mine", subtitle: "", thumbnailUrl: nil, type: .playlist)
         let menu = BrowseMenuModel.rows(BrowseMenuModel.input(of: card, model: model)).map(\.label)
         XCTAssertTrue(menu.contains(L10n.rename))
+        XCTAssertTrue(menu.contains(L10n.autoSyncPlaylist))
 
         let host = await host(BrowseActionsSheet(item: card), model: model, inNavigation: false, inScene: true, settle: 0.8)
         await waitUntil("the sheet's rows are on screen") {
